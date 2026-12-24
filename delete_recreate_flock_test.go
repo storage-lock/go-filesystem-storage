@@ -121,9 +121,7 @@ func TestDeleteRecreateFlockStability(t *testing.T) {
 
 
 func readSharedCounterH1(t *testing.T, ws string) int64 {
-	b, err := os.ReadFile(filepath.Join(ws, sharedCounterFile))
-	assert.Nil(t, err)
-	v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	v, err := readCounterValue(filepath.Join(ws, sharedCounterFile))
 	assert.Nil(t, err)
 	return v
 }

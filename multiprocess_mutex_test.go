@@ -126,18 +126,44 @@ func TestMultiProcessDistributedLockMutex(t *testing.T) {
 }
 
 // incrementSharedCounter 读-改-写共享文件计数器（非原子，依赖外层锁保护）。
+// incrementSharedCounter 自增共享计数器。
+//
+// 必须"临时文件 + rename"而不是直接 os.WriteFile：os.WriteFile 先截断再写，
+// 多个子进程并发时，另一个进程可能读到刚被截断的空文件，ParseInt 失败后
+// 测试报 COUNTER_FAIL —— 这是测试脚手架的竞态，不是 Storage 的缺陷
+// （曾以 ~1/6 的概率偶发挂掉 TestDeleteRecreateFlockStability）。
 func incrementSharedCounter(ws string) error {
 	p := filepath.Join(ws, sharedCounterFile)
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return err
-	}
-	v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	v, err := readCounterValue(p)
 	if err != nil {
 		return err
 	}
 	v++
-	return os.WriteFile(p, []byte(strconv.FormatInt(v, 10)), 0644)
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strconv.FormatInt(v, 10)), 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+// readCounterValue 读取计数器，容忍读到"正在被替换"的空文件（重试若干次）。
+func readCounterValue(p string) (int64, error) {
+	var lastErr error
+	for i := 0; i < 200; i++ {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			lastErr = err
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+		if err == nil {
+			return v, nil
+		}
+		lastErr = err
+		time.Sleep(time.Millisecond)
+	}
+	return 0, lastErr
 }
 
 func readSharedCounter(t *testing.T, ws string) int64 {
