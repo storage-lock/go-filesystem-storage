@@ -91,6 +91,9 @@ func (x *FileSystemStorage) Capabilities() []storage.StorageCapability {
 }
 
 func (x *FileSystemStorage) Watch(ctx context.Context, lockId string) (<-chan *storage.LockInformation, error) {
+	if err := CheckLockId(lockId); err != nil {
+		return nil, err
+	}
 	return storage.NewPollingLockWatcher(x, 500*time.Millisecond).Watch(ctx, lockId)
 }
 
@@ -152,6 +155,34 @@ func (x *FileSystemStorage) IsLockDirectory(path string) bool {
 // BuildLockDirectory 每个锁存放在一个独立的目录中
 func (x *FileSystemStorage) BuildLockDirectory(lockId string) string {
 	return filepath.Join(x.workspace, LockDirectoryPrefix+lockId+LockDirectorySuffix)
+}
+
+// CheckLockId 校验 lockId 能否安全地拼进文件系统路径。
+//
+// 这个后端把 lockId 直接拼进目录名（storage-lock-<lockId>.lock）和 flock 文件名，
+// 因此 lockId 里的 "../" 会让路径逃出 workspace：实测 lockId="../../escape" 时
+// 锁目录被建到 workspace 之外两级，flock 载体文件也落在父目录里
+// （/tmp/001/escapeflock.lock）。这不仅是数据写错位置，还是任意路径写入——
+// 调用方只要把用户输入当 lockId（业务上很常见）就能覆盖宿主上别的文件。
+//
+// 同时拒绝分隔符与 ".."，以及会让目录名退化为空 Id 的字符组合：
+// 空 Id 会得到 "storage-lock-.lock"，与 ExtractLockIdFromLockDirectoryName
+// 返回 "" 的判定冲突，List 会把它当成非法目录静默跳过。
+func CheckLockId(lockId string) error {
+	if lockId == "" {
+		return ErrEmptyLockId
+	}
+	if lockId == "." || lockId == ".." {
+		return ErrInvalidLockId
+	}
+	if strings.ContainsAny(lockId, `/\`) || strings.ContainsRune(lockId, 0) {
+		return ErrInvalidLockId
+	}
+	// filepath.Join 会清理 "a/../b" 这类路径；清理后与原名不同说明 lockId 试图改变路径结构。
+	if filepath.Base(lockId) != lockId {
+		return ErrInvalidLockId
+	}
+	return nil
 }
 
 // BuildCurrentLockFilePath 当前锁信息文件的路径
@@ -232,6 +263,9 @@ var uniqueTmpCounter atomic.Uint64
 // UpdateWithVersion 如果锁的当前版本是期望的版本，则更新为新版本。
 // 在 flock 排他锁临界区内完成"读版本+校验+写"，多进程下线性一致。
 func (x *FileSystemStorage) UpdateWithVersion(ctx context.Context, lockId string, exceptedVersion, newVersion storage.Version, lockInformation *storage.LockInformation) error {
+	if err := CheckLockId(lockId); err != nil {
+		return err
+	}
 
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -265,6 +299,9 @@ func (x *FileSystemStorage) UpdateWithVersion(ctx context.Context, lockId string
 // CreateWithVersion 创建锁记录，仅在锁不存在时成功。
 // 在 flock 排他锁临界区内检查 current.json 是否存在并创建，多进程下只有一个成功。
 func (x *FileSystemStorage) CreateWithVersion(ctx context.Context, lockId string, version storage.Version, lockInformation *storage.LockInformation) error {
+	if err := CheckLockId(lockId); err != nil {
+		return err
+	}
 
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -295,6 +332,9 @@ func (x *FileSystemStorage) CreateWithVersion(ctx context.Context, lockId string
 // 互斥被绕过——这正是删除路径上的致命竞态。保留 flock 载体文件使该竞态无法发生。
 // flock 载体文件的轻微磁盘占用可接受（每个 lockId 一个 0 字节文件）。
 func (x *FileSystemStorage) DeleteWithVersion(ctx context.Context, lockId string, exceptedVersion storage.Version, lockInformation *storage.LockInformation) error {
+	if err := CheckLockId(lockId); err != nil {
+		return err
+	}
 
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -317,6 +357,9 @@ func (x *FileSystemStorage) DeleteWithVersion(ctx context.Context, lockId string
 }
 
 func (x *FileSystemStorage) Get(ctx context.Context, lockId string) (string, error) {
+	if err := CheckLockId(lockId); err != nil {
+		return "", err
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	information, err := x.ReadCurrentLockInformation(lockId)
