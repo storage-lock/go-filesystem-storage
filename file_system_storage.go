@@ -54,6 +54,7 @@ type FileSystemStorage struct {
 }
 
 var _ storage.Storage = &FileSystemStorage{}
+var _ storage.HealthCheckable = &FileSystemStorage{}
 
 // NewFileSystemStorage 基于文件系统存储锁的时候必须指定一个存储锁的工作目录
 func NewFileSystemStorage(workspace string) *FileSystemStorage {
@@ -462,4 +463,34 @@ func (x *FileSystemStorage) ReadLockInformationFromPath(lockVersionPath string) 
 // ReadLockLatestVersionInformation 保留旧方法以兼容，内部统一改用 ReadCurrentLockInformation
 func (x *FileSystemStorage) ReadLockLatestVersionInformation(lockId string) (*storage.LockInformation, error) {
 	return x.ReadCurrentLockInformation(lockId)
+}
+
+// ------------------------------------------------ ---------------------------------------------------------------------
+
+// Health 实现 storage.HealthCheckable：文件系统的"连通性"就是工作目录可读写。
+// 只做一次 stat + 一次极小的临时文件探针，不在 workspace 里留任何内容。
+func (x *FileSystemStorage) Health(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if x.workspace == "" {
+		return fmt.Errorf("file system storage workspace is empty")
+	}
+	stat, err := os.Stat(x.workspace)
+	if err != nil {
+		return fmt.Errorf("file system storage workspace %s not accessible: %w", x.workspace, err)
+	}
+	if !stat.IsDir() {
+		return fmt.Errorf("file system storage workspace %s is not a directory", x.workspace)
+	}
+	probe, err := os.CreateTemp(x.workspace, ".storage-lock-health-")
+	if err != nil {
+		return fmt.Errorf("file system storage workspace %s not writable: %w", x.workspace, err)
+	}
+	probeName := probe.Name()
+	_ = probe.Close()
+	if err := os.Remove(probeName); err != nil {
+		return fmt.Errorf("file system storage workspace %s probe file %s not removable: %w", x.workspace, probeName, err)
+	}
+	return nil
 }

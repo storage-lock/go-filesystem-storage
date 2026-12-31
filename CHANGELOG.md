@@ -3,6 +3,8 @@
 ## Unreleased
 
 - ci: workflow 改用 `go-version-file` 读取 go.mod 的 Go 版本，不再写死 1.23/1.25
+- feat: 实现可选接口 `storage.HealthCheckable`（`Health(ctx) error`）：对 workspace 做一次
+  stat + 临时文件建删探针（立刻删除、不留残留），验证目录可读写。
 
 ## v0.1.2
 _发布日期：2026-12-30_
